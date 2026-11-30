@@ -11,6 +11,65 @@
  */
 
 document.addEventListener('DOMContentLoaded', () => {
+  // 0. Automatic Route-Based Active Navigation Highlight
+  (function initActiveNavigation() {
+    let currentPath = window.location.pathname.split('/').pop() || 'index.html';
+    if (!currentPath || currentPath === '') currentPath = 'index.html';
+
+    // Map subpages/detail pages to their primary navigation targets
+    let activeTarget = currentPath;
+    if (currentPath.startsWith('mbbs-in-')) {
+      activeTarget = 'destinations.html';
+    } else if (currentPath.endsWith('-university.html')) {
+      activeTarget = 'universities.html';
+    } else if (currentPath === 'blog-insights.html' || currentPath.startsWith('blog-') || currentPath === 'blogs.html') {
+      activeTarget = '';
+    }
+
+    // Update Desktop Navigation items (only top-level links)
+    const desktopNavLinks = document.querySelectorAll('header nav > a, header nav > div > a.nav-item-link');
+    if (desktopNavLinks.length > 0) {
+      desktopNavLinks.forEach(link => {
+        const href = link.getAttribute('href');
+        const isAdmissionDropdown = link.parentElement && link.parentElement.classList.contains('group');
+        const isActive = (href === activeTarget);
+        
+        if (isActive) {
+          link.className = 'nav-item-link inline-flex items-center text-teal-800 font-bold border-b-2 border-amber-500 pb-1 whitespace-nowrap' + (isAdmissionDropdown ? ' gap-1' : '');
+        } else {
+          link.className = 'nav-item-link inline-flex items-center hover:text-teal-800 transition border-b-2 border-transparent pb-1 whitespace-nowrap' + (isAdmissionDropdown ? ' gap-1' : '');
+        }
+      });
+    }
+
+    // Dropdown items inside desktop Admission Process (if present)
+    const desktopDropdownLinks = document.querySelectorAll('header nav .dropdown-menu a');
+    if (desktopDropdownLinks.length > 0) {
+      desktopDropdownLinks.forEach(link => {
+        const href = link.getAttribute('href');
+        if (href === currentPath) {
+          link.className = 'block px-4 py-2 text-xs font-semibold text-teal-800 bg-teal-50 font-bold';
+        } else {
+          link.className = 'block px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-teal-50 hover:text-teal-800 transition';
+        }
+      });
+    }
+
+    // Update Mobile Navigation items
+    const mobileNavLinks = document.querySelectorAll('#mobileMenu a.mobile-nav-link');
+    if (mobileNavLinks.length > 0) {
+      mobileNavLinks.forEach(link => {
+        const href = link.getAttribute('href');
+        const isActive = (href === activeTarget);
+        if (isActive) {
+          link.className = 'mobile-nav-link block py-2 text-teal-800 font-bold hover:text-teal-800 border-l-4 border-amber-500 pl-2';
+        } else {
+          link.className = 'mobile-nav-link block py-2 text-slate-700 font-medium hover:text-teal-800';
+        }
+      });
+    }
+  })();
+
   // 1. Mobile Menu Toggle
   const mobileMenuBtn = document.getElementById('mobileMenuBtn');
   const mobileMenu = document.getElementById('mobileMenu');
@@ -135,7 +194,22 @@ document.addEventListener('DOMContentLoaded', () => {
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label class="block text-xs font-bold text-slate-700 mb-1">WhatsApp / Phone *</label>
-              <input type="tel" id="mPhone" required pattern="[0-9]{10}" placeholder="10-digit mobile number" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-100 text-sm outline-none transition" />
+              <input 
+                type="tel" 
+                id="mPhone" 
+                name="phone"
+                required 
+                inputmode="numeric"
+                autocomplete="tel"
+                minlength="10"
+                maxlength="10" 
+                pattern="[0-9]{10}" 
+                placeholder="10-digit mobile number" 
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-100 text-sm outline-none transition" 
+                oninput="this.value = this.value.replace(/\D/g, '').slice(0, 10); if (this.value.length === 10) { this.setCustomValidity(''); document.getElementById('mPhoneError')?.classList.add('hidden'); this.classList.remove('border-rose-500', 'focus:border-rose-500', 'focus:ring-rose-100'); } else { this.setCustomValidity('Please enter a valid 10-digit mobile number.'); }"
+                oninvalid="this.setCustomValidity('Please enter a valid 10-digit mobile number.'); document.getElementById('mPhoneError')?.classList.remove('hidden'); this.classList.add('border-rose-500', 'focus:border-rose-500', 'focus:ring-rose-100');"
+              />
+              <p id="mPhoneError" class="hidden text-xs text-rose-600 mt-1 font-medium">Please enter a valid 10-digit mobile number.</p>
             </div>
             <div>
               <label class="block text-xs font-bold text-slate-700 mb-1">Email Address</label>
@@ -173,8 +247,72 @@ document.addEventListener('DOMContentLoaded', () => {
     `;
     openModal("Book Free 1-on-1 MBBS Counselling", content);
 
+    const phoneInput = document.getElementById('mPhone');
+    const phoneError = document.getElementById('mPhoneError');
+
+    if (phoneInput) {
+      phoneInput.addEventListener('keydown', (e) => {
+        const allowedKeys = ['Backspace', 'Delete', 'Tab', 'Escape', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'];
+        if (allowedKeys.includes(e.key) || e.ctrlKey || e.metaKey) {
+          return;
+        }
+        if (!/^[0-9]$/.test(e.key)) {
+          e.preventDefault();
+          return;
+        }
+        const hasSelection = phoneInput.selectionStart !== phoneInput.selectionEnd;
+        if (!hasSelection && phoneInput.value.length >= 10) {
+          e.preventDefault();
+          return;
+        }
+      });
+
+      phoneInput.addEventListener('paste', (e) => {
+        e.preventDefault();
+        const clipboardData = e.clipboardData || window.clipboardData;
+        const pastedText = clipboardData ? clipboardData.getData('text') : '';
+        const digitsOnly = pastedText.replace(/\D/g, '');
+        const currentVal = phoneInput.value;
+        const start = phoneInput.selectionStart || 0;
+        const end = phoneInput.selectionEnd || 0;
+        const newVal = (currentVal.slice(0, start) + digitsOnly + currentVal.slice(end)).slice(0, 10);
+        phoneInput.value = newVal;
+        phoneInput.dispatchEvent(new Event('input'));
+      });
+
+      phoneInput.addEventListener('input', () => {
+        const cleaned = phoneInput.value.replace(/\D/g, '').slice(0, 10);
+        if (phoneInput.value !== cleaned) {
+          phoneInput.value = cleaned;
+        }
+        if (cleaned.length === 10) {
+          phoneInput.setCustomValidity('');
+          if (phoneError) phoneError.classList.add('hidden');
+          phoneInput.classList.remove('border-rose-500', 'focus:border-rose-500', 'focus:ring-rose-100');
+        } else {
+          phoneInput.setCustomValidity('Please enter a valid 10-digit mobile number.');
+        }
+      });
+    }
+
     const modalForm = document.getElementById('modalCounsellingForm');
     modalForm?.addEventListener('submit', (evt) => {
+      const pInput = document.getElementById('mPhone');
+      const pError = document.getElementById('mPhoneError');
+      const pVal = pInput ? pInput.value.replace(/\D/g, '') : '';
+
+      if (pVal.length !== 10) {
+        evt.preventDefault();
+        if (pInput) {
+          pInput.setCustomValidity('Please enter a valid 10-digit mobile number.');
+          if (pError) pError.classList.remove('hidden');
+          pInput.classList.add('border-rose-500', 'focus:border-rose-500', 'focus:ring-rose-100');
+          pInput.reportValidity();
+          pInput.focus();
+        }
+        return;
+      }
+
       evt.preventDefault();
       const name = document.getElementById('mName').value;
       closeModal();
@@ -258,7 +396,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
           status = 'NEET Result Awaited';
           headline = 'NEET 2027 Result Awaited';
-          icon = '⏳';
+          icon = '<svg class="w-5 h-5 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>';
           badgeClass = 'bg-amber-100 text-amber-800 border border-amber-300';
           bannerBorder = 'border-amber-200';
           bannerBg = 'bg-amber-50/80';
@@ -284,7 +422,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } else if (country === 'Philippines') {
           status = 'Additional Verification Required';
           headline = 'Additional Verification Required – Curriculum & NMAT Requirements';
-          icon = '🔍';
+          icon = '<svg class="w-5 h-5 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>';
           badgeClass = 'bg-indigo-100 text-indigo-800 border border-indigo-300';
           bannerBorder = 'border-indigo-200';
           bannerBg = 'bg-indigo-50/80';
@@ -296,7 +434,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } else if (pcbIsReservedBorderline) {
           status = 'Additional Verification Required';
           headline = `Additional Verification Required – University-Specific Cutoffs in ${country}`;
-          icon = '🔍';
+          icon = '<svg class="w-5 h-5 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>';
           badgeClass = 'bg-indigo-100 text-indigo-800 border border-indigo-300';
           bannerBorder = 'border-indigo-200';
           bannerBg = 'bg-indigo-50/80';
@@ -380,7 +518,8 @@ document.addEventListener('DOMContentLoaded', () => {
           <!-- Official NMC Statutory Advisory -->
           <div class="p-3.5 rounded-xl bg-amber-50/90 border border-amber-200 text-[11px] text-amber-950 leading-relaxed space-y-1">
             <div class="font-bold flex items-center gap-1.5 text-amber-900">
-              <span>⚖️</span> <span>Official NMC Regulatory Notice</span>
+              <svg class="w-4 h-4 text-amber-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 6l3 1m0 0l-3 9a5.002 5.002 0 006.001 0M6 7l3 9M6 7l6-2m6 2l3-1m-3 1l-3 9a5.002 5.002 0 006.001 0M18 7l3 9m-3-9l-6-2m0-2v2m0 16V5m0 16H9m3 0h3"/></svg>
+              <span>Official NMC Regulatory Notice</span>
             </div>
             <p>
               Under National Medical Commission (NMC) regulations, qualifying NEET-UG is an indispensable statutory requirement for Indian students seeking foreign medical degrees. <strong>Paying foreign university tuition fees or obtaining direct university admission does NOT remove, waive, or replace the mandatory NEET qualification requirement for medical registration or licensing in India.</strong>
@@ -390,7 +529,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <!-- Action Buttons -->
           <div class="pt-2 flex flex-col sm:flex-row gap-2.5">
             <button onclick="document.getElementById('genericModal').classList.add('hidden'); document.body.style.overflow=''; openCounsellingModal('${country}', '${neet}');" class="flex-1 btn-gold-primary py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md">
-              <span>📅 Book Free Expert Counselling</span>
+              <span>Book Free Expert Counselling</span>
             </button>
             <a href="https://wa.me/917760665912?text=Hello%20Global%20MBBS%20Abroad,%20I%20checked%20my%20eligibility%20for%20${encodeURIComponent(country)}%20(Status:%20${encodeURIComponent(status)}).%20Please%20guide%20me%20further." target="_blank" rel="noopener noreferrer" class="btn-whatsapp-green px-5 py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md">
               <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><path d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946.003-6.556 5.338-11.891 11.893-11.891 3.181.001 6.167 1.24 8.413 3.488 2.245 2.248 3.481 5.236 3.48 8.414-.003 6.557-5.338 11.892-11.893 11.892-1.99-.001-3.951-.5-5.688-1.448l-6.305 1.654zm6.597-3.807c1.676.995 3.276 1.591 5.392 1.592 5.448 0 9.886-4.434 9.889-9.885.002-5.462-4.415-9.89-9.881-9.892-5.452 0-9.887 4.434-9.889 9.884-.001 2.225.651 3.891 1.746 5.634l-.999 3.648 3.742-.981z"/></svg>

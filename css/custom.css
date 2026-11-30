@@ -284,21 +284,32 @@ h1, h2, h3, h4, h5, h6, .font-heading {
   background: #94a3b8;
 }
 
-/* FAQ Accordion Transitions */
+/* FAQ Accordion Transitions & Styling */
+.faq-item {
+  transition: all 0.25s ease;
+}
+.faq-item:hover {
+  border-color: #0c4a5b;
+  box-shadow: 0 4px 14px rgba(12, 74, 91, 0.08);
+}
+.faq-item.active {
+  border-color: #0c4a5b;
+  box-shadow: 0 4px 16px rgba(12, 74, 91, 0.08);
+}
+.faq-item.active .faq-question span {
+  color: #0c4a5b;
+}
+.faq-icon {
+  transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.faq-item.active .faq-icon {
+  transform: rotate(180deg);
+  color: #0c4a5b;
+}
 .faq-answer {
   max-height: 0;
   overflow: hidden;
-  transition: max-height 0.35s cubic-bezier(0.4, 0, 0.2, 1), padding 0.35s ease;
-}
-
-.faq-item.active .faq-answer {
-  max-height: 300px;
-  padding-top: 0.75rem;
-}
-
-.faq-item.active .faq-icon {
-  transform: rotate(180deg);
-  color: #0284c7;
+  transition: max-height 0.35s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 /* Will-change hints for smooth GSAP hardware acceleration */

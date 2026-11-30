@@ -436,7 +436,22 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label class="block text-xs font-semibold text-slate-700 mb-1">Contact Number (WhatsApp) *</label>
-                <input type="tel" id="mPhone" required pattern="[0-9]{10}" placeholder="10-digit mobile number" class="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:border-sky-500 focus:ring-2 focus:ring-sky-100 text-sm outline-none transition" />
+                <input 
+                  type="tel" 
+                  id="mPhone" 
+                  name="phone"
+                  required 
+                  inputmode="numeric"
+                  autocomplete="tel"
+                  minlength="10"
+                  maxlength="10" 
+                  pattern="[0-9]{10}" 
+                  placeholder="10-digit mobile number" 
+                  class="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:border-sky-500 focus:ring-2 focus:ring-sky-100 text-sm outline-none transition" 
+                  oninput="this.value = this.value.replace(/\D/g, '').slice(0, 10); if (this.value.length === 10) { this.setCustomValidity(''); document.getElementById('mPhoneError')?.classList.add('hidden'); this.classList.remove('border-rose-500', 'focus:border-rose-500', 'focus:ring-rose-100'); } else { this.setCustomValidity('Please enter a valid 10-digit mobile number.'); }"
+                  oninvalid="this.setCustomValidity('Please enter a valid 10-digit mobile number.'); document.getElementById('mPhoneError')?.classList.remove('hidden'); this.classList.add('border-rose-500', 'focus:border-rose-500', 'focus:ring-rose-100');"
+                />
+                <p id="mPhoneError" class="hidden text-xs text-rose-600 mt-1 font-medium">Please enter a valid 10-digit mobile number.</p>
               </div>
               <div>
                 <label class="block text-xs font-semibold text-slate-700 mb-1">Email Address</label>
@@ -477,8 +492,72 @@ document.addEventListener('DOMContentLoaded', () => {
       `;
       openModal("Book Free 1-on-1 MBBS Counselling", content);
 
+      const phoneInput = document.getElementById('mPhone');
+      const phoneError = document.getElementById('mPhoneError');
+
+      if (phoneInput) {
+        phoneInput.addEventListener('keydown', (e) => {
+          const allowedKeys = ['Backspace', 'Delete', 'Tab', 'Escape', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'];
+          if (allowedKeys.includes(e.key) || e.ctrlKey || e.metaKey) {
+            return;
+          }
+          if (!/^[0-9]$/.test(e.key)) {
+            e.preventDefault();
+            return;
+          }
+          const hasSelection = phoneInput.selectionStart !== phoneInput.selectionEnd;
+          if (!hasSelection && phoneInput.value.length >= 10) {
+            e.preventDefault();
+            return;
+          }
+        });
+
+        phoneInput.addEventListener('paste', (e) => {
+          e.preventDefault();
+          const clipboardData = e.clipboardData || window.clipboardData;
+          const pastedText = clipboardData ? clipboardData.getData('text') : '';
+          const digitsOnly = pastedText.replace(/\D/g, '');
+          const currentVal = phoneInput.value;
+          const start = phoneInput.selectionStart || 0;
+          const end = phoneInput.selectionEnd || 0;
+          const newVal = (currentVal.slice(0, start) + digitsOnly + currentVal.slice(end)).slice(0, 10);
+          phoneInput.value = newVal;
+          phoneInput.dispatchEvent(new Event('input'));
+        });
+
+        phoneInput.addEventListener('input', () => {
+          const cleaned = phoneInput.value.replace(/\D/g, '').slice(0, 10);
+          if (phoneInput.value !== cleaned) {
+            phoneInput.value = cleaned;
+          }
+          if (cleaned.length === 10) {
+            phoneInput.setCustomValidity('');
+            if (phoneError) phoneError.classList.add('hidden');
+            phoneInput.classList.remove('border-rose-500', 'focus:border-rose-500', 'focus:ring-rose-100');
+          } else {
+            phoneInput.setCustomValidity('Please enter a valid 10-digit mobile number.');
+          }
+        });
+      }
+
       const modalForm = document.getElementById('modalCounsellingForm');
       modalForm?.addEventListener('submit', (evt) => {
+        const pInput = document.getElementById('mPhone');
+        const pError = document.getElementById('mPhoneError');
+        const pVal = pInput ? pInput.value.replace(/\D/g, '') : '';
+
+        if (pVal.length !== 10) {
+          evt.preventDefault();
+          if (pInput) {
+            pInput.setCustomValidity('Please enter a valid 10-digit mobile number.');
+            if (pError) pError.classList.remove('hidden');
+            pInput.classList.add('border-rose-500', 'focus:border-rose-500', 'focus:ring-rose-100');
+            pInput.reportValidity();
+            pInput.focus();
+          }
+          return;
+        }
+
         evt.preventDefault();
         const name = document.getElementById('mName').value;
         closeModal();
