@@ -14,6 +14,7 @@ audit_gallery.html
 mbbs-in-philippines.html
 tailwind.config.js
 css/tailwind.input.css
+js/about.js
 
 # Verified unused & duplicate images excluded from Vercel deployment (120 files)
 images/destinations/

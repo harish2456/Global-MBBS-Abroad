@@ -11,42 +11,93 @@ const ERROR_MESSAGES = Object.freeze({
 const GENERIC_SUCCESS_MESSAGE =
   'Thank you! Your admission counselling request has been received. Our senior advisor will contact you shortly.';
 
+const DELIVERY_UNAVAILABLE_MESSAGE =
+  'Online counselling form delivery is currently unavailable, so your enquiry was not submitted automatically. Please contact our counselling desk directly at +91 77606 65912, WhatsApp, or info@globalmbbsabroad.com.';
+
+/**
+ * Returns true ONLY when an approved, verified delivery destination (database, CRM,
+ * or email provider) is explicitly integrated and configured via server-side env vars.
+ * Currently no delivery destination is connected in this repository.
+ */
+function isDeliveryConfigured() {
+  return false;
+}
+
 const MAX_BODY_BYTES = 8 * 1024; // 8 KB
-const MAX_PAYLOAD_KEYS = 12;
+const MAX_PAYLOAD_KEYS = 10;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minute
 const RATE_LIMIT_MAX_PER_IP = 10;
 const RATE_LIMIT_MAX_GLOBAL = 120;
+const DUPLICATE_WINDOW_MS = 60 * 1000; // 1 minute per hashed contact fingerprint
+const MAX_DUPLICATE_PER_WINDOW = 3;
+const MAX_FORM_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
+const MAX_FUTURE_SKEW_MS = 60 * 1000; // 1 minute clock skew allowance
 
-const ALLOWED_HOST_PATTERNS = [
-  /^globalmbbsabroad\.com$/i,
-  /^www\.globalmbbsabroad\.com$/i,
-  /^globalmbbsabroad\.in$/i,
-  /^www\.globalmbbsabroad\.in$/i,
-  /^localhost$/i,
-  /^127\.0\.0\.1$/,
-  /^[a-z0-9-]+\.vercel\.app$/i
-];
+// Strict production & local development host allowlist (never wildcard *.vercel.app)
+const BASE_ALLOWED_HOSTS = new Set([
+  'globalmbbsabroad.com',
+  'www.globalmbbsabroad.com',
+  'globalmbbsabroad.in',
+  'www.globalmbbsabroad.in',
+  'localhost',
+  '127.0.0.1'
+]);
 
-// Signatures for XSS, SQL injection, and script/event handler abuse in free-text fields
+const ALLOWED_PAYLOAD_KEYS = new Set([
+  'name',
+  'phone',
+  'email',
+  'country',
+  'neet',
+  'pcb',
+  'message',
+  'website',
+  '_ts'
+]);
+
+// Signatures for XSS, SQL injection, template injection, and script/event handler abuse
 const DANGEROUS_PATTERNS = [
-  /<\s*\/?\s*(script|iframe|object|embed|svg|img|style|link|meta|form|base)\b/i,
+  /<\s*\/?\s*(script|iframe|object|embed|svg|img|style|link|meta|form|base|math|template)\b/i,
   /javascript\s*:/i,
   /vbscript\s*:/i,
   /data\s*:\s*text\/html/i,
-  /\bon(?:error|load|click|mouseover|focus|submit|input)\s*=/i,
+  /\bon[a-z]{2,20}\s*=/i,
   /(?:'|"|;)\s*(?:or|and)\s+(?:'?\d+'?\s*=\s*'?\d+'?|true\b)/i,
   /\bunion\s+(?:all\s+)?select\b/i,
   /\b(?:drop|truncate|alter)\s+(?:table|database)\b/i,
   /\b(?:insert\s+into|delete\s+from|update\s+\w+\s+set)\b/i,
   /;\s*--/,
-  /\/\*[\s\S]*?\*\//
+  /\/\*[\s\S]*?\*\//,
+  /\{\{[\s\S]*?\}\}/,
+  /\$\{[\s\S]*?\}/,
+  /\0/
 ];
 
 const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-// In-memory sliding-window rate limiters (per serverless instance)
+// In-memory sliding-window rate limiters (per warm serverless instance)
+// Note: For multi-instance production guarantees, pair with Vercel WAF Rate Limiting or Upstash Redis.
 const ipRateStore = new Map();
+const contactRateStore = new Map();
 let globalTimestamps = [];
+
+function getAllowedHosts() {
+  const hosts = new Set(BASE_ALLOWED_HOSTS);
+  // Allow only THIS project's own Vercel deployment hosts if provided by Vercel runtime
+  for (const envHost of [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL]) {
+    if (typeof envHost === 'string' && envHost.trim()) {
+      const normalized = envHost.trim().replace(/^https?:\/\//i, '').split('/')[0].split(':')[0].toLowerCase();
+      if (normalized) hosts.add(normalized);
+    }
+  }
+  if (typeof process.env.ALLOWED_ORIGINS === 'string' && process.env.ALLOWED_ORIGINS.trim()) {
+    for (const entry of process.env.ALLOWED_ORIGINS.split(',')) {
+      const cleaned = entry.trim().replace(/^https?:\/\//i, '').split('/')[0].split(':')[0].toLowerCase();
+      if (cleaned) hosts.add(cleaned);
+    }
+  }
+  return hosts;
+}
 
 function hashIdentifier(value) {
   return crypto.createHash('sha256').update(String(value || 'unknown')).digest('hex').slice(0, 12);
@@ -59,7 +110,7 @@ function logSecurityEvent(event, ip, detail) {
       type: 'security_event',
       event,
       ipHash: hashIdentifier(ip),
-      detail: String(detail || '').slice(0, 120),
+      detail: String(detail || '').replace(/[\r\n]/g, ' ').slice(0, 120),
       ts: new Date().toISOString()
     };
     console.warn(JSON.stringify(entry));
@@ -71,6 +122,10 @@ function logSecurityEvent(event, ip, detail) {
 function hasDangerousPayload(value) {
   if (typeof value !== 'string' || !value) return false;
   return DANGEROUS_PATTERNS.some((re) => re.test(value));
+}
+
+function hasCrlf(value) {
+  return typeof value === 'string' && /[\r\n]/.test(value);
 }
 
 function sanitizeText(value, maxLen) {
@@ -124,15 +179,27 @@ function isValidEmailAddress(value) {
   return /^[A-Za-z]{2,63}$/.test(tld);
 }
 
-function isAllowedOriginHeader(headerValue) {
-  if (!headerValue || typeof headerValue !== 'string') return true;
+function parseTrustedOrigin(headerValue) {
+  if (!headerValue || typeof headerValue !== 'string') return null;
+  if (headerValue.trim().toLowerCase() === 'null') return null;
   try {
     const parsed = new URL(headerValue);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    return ALLOWED_HOST_PATTERNS.some((re) => re.test(parsed.hostname));
+    const hostname = parsed.hostname.toLowerCase();
+    const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
+    if (parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) {
+      return null;
+    }
+    const allowedHosts = getAllowedHosts();
+    if (!allowedHosts.has(hostname)) return null;
+    return parsed.origin;
   } catch (_) {
-    return false;
+    return null;
   }
+}
+
+function isAllowedOriginHeader(headerValue) {
+  if (!headerValue || typeof headerValue !== 'string') return true;
+  return parseTrustedOrigin(headerValue) !== null;
 }
 
 function hasPathTraversal(urlStr) {
@@ -141,11 +208,27 @@ function hasPathTraversal(urlStr) {
 }
 
 function getClientIp(req) {
-  const xff = req.headers && (req.headers['x-forwarded-for'] || req.headers['x-real-ip']);
+  const headers = (req && req.headers) || {};
+  // Prefer Vercel-controlled edge IP header over spoofable client X-Forwarded-For
+  const vercelIp = headers['x-vercel-forwarded-for'] || headers['x-real-ip'];
+  if (typeof vercelIp === 'string' && vercelIp.trim()) {
+    return vercelIp.split(',')[0].trim().slice(0, 64);
+  }
+  const xff = headers['x-forwarded-for'];
   if (typeof xff === 'string' && xff.trim()) {
     return xff.split(',')[0].trim().slice(0, 64);
   }
-  return (req.socket && req.socket.remoteAddress) || 'unknown';
+  return (req && req.socket && req.socket.remoteAddress) || 'unknown';
+}
+
+function pruneMapStore(store, windowMs, now) {
+  if (store.size > 1000) {
+    for (const [key, timestamps] of store.entries()) {
+      const recent = timestamps.filter((t) => now - t < windowMs);
+      if (recent.length === 0) store.delete(key);
+      else store.set(key, recent);
+    }
+  }
 }
 
 function checkRateLimit(ip, now = Date.now()) {
@@ -155,13 +238,7 @@ function checkRateLimit(ip, now = Date.now()) {
     return { allowed: false, scope: 'global', retryAfterSec };
   }
 
-  if (ipRateStore.size > 1000) {
-    for (const [key, timestamps] of ipRateStore.entries()) {
-      const recent = timestamps.filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
-      if (recent.length === 0) ipRateStore.delete(key);
-      else ipRateStore.set(key, recent);
-    }
-  }
+  pruneMapStore(ipRateStore, RATE_LIMIT_WINDOW_MS, now);
 
   const existing = (ipRateStore.get(ip) || []).filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
   if (existing.length >= RATE_LIMIT_MAX_PER_IP) {
@@ -175,12 +252,40 @@ function checkRateLimit(ip, now = Date.now()) {
   return { allowed: true, scope: 'ok', retryAfterSec: 0 };
 }
 
+function checkContactThrottle(phone, email, now = Date.now()) {
+  const fingerprint = hashIdentifier(`${String(phone || '')}|${String(email || '').toLowerCase()}`);
+  pruneMapStore(contactRateStore, DUPLICATE_WINDOW_MS, now);
+
+  const existing = (contactRateStore.get(fingerprint) || []).filter((t) => now - t < DUPLICATE_WINDOW_MS);
+  if (existing.length >= MAX_DUPLICATE_PER_WINDOW) {
+    const retryAfterSec = Math.max(1, Math.ceil((DUPLICATE_WINDOW_MS - (now - existing[0])) / 1000));
+    return { allowed: false, retryAfterSec };
+  }
+  existing.push(now);
+  contactRateStore.set(fingerprint, existing);
+  return { allowed: true, retryAfterSec: 0 };
+}
+
 function resetRateLimitStore() {
   ipRateStore.clear();
+  contactRateStore.clear();
   globalTimestamps = [];
 }
 
-function validateCounsellingData(payload) {
+function hasPrototypePollutionKeys(obj, depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 5) return false;
+  const ownKeys = Object.getOwnPropertyNames(obj);
+  for (const k of ownKeys) {
+    if (PROTOTYPE_POLLUTION_KEYS.has(k)) return true;
+    const val = obj[k];
+    if (val && typeof val === 'object' && hasPrototypePollutionKeys(val, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateCounsellingData(payload, now = Date.now()) {
   const errors = {};
 
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -194,31 +299,62 @@ function validateCounsellingData(payload) {
     };
   }
 
+  if (hasPrototypePollutionKeys(payload)) {
+    return { valid: false, isMalicious: true, reason: 'prototype_pollution', errors: {} };
+  }
+
   const keys = Object.keys(payload);
   if (keys.length > MAX_PAYLOAD_KEYS) {
     return { valid: false, isMalicious: true, reason: 'excessive_keys', errors: {} };
   }
+
   for (const k of keys) {
-    if (PROTOTYPE_POLLUTION_KEYS.has(k)) {
-      return { valid: false, isMalicious: true, reason: 'prototype_pollution', errors: {} };
+    if (!ALLOWED_PAYLOAD_KEYS.has(k)) {
+      return { valid: false, isMalicious: true, reason: 'unexpected_field', errors: {} };
     }
   }
 
   // Honeypot spam trap
-  if (typeof payload.website === 'string' && payload.website.trim().length > 0) {
-    return { valid: false, isSpam: true, reason: 'honeypot', errors: {} };
+  if (payload.website !== undefined && payload.website !== null) {
+    if (typeof payload.website !== 'string') {
+      return { valid: false, isMalicious: true, reason: 'invalid_honeypot_type', errors: {} };
+    }
+    if (payload.website.trim().length > 0) {
+      return { valid: false, isSpam: true, reason: 'honeypot', errors: {} };
+    }
   }
 
-  // Reject SQLi / XSS injection signatures in optional free-text fields
+  // Bot timing sanity check when _ts is supplied
+  if (payload._ts !== undefined && payload._ts !== null) {
+    if (typeof payload._ts !== 'number' || !Number.isFinite(payload._ts)) {
+      return { valid: false, isMalicious: true, reason: 'invalid_timestamp', errors: {} };
+    }
+    if (payload._ts > now + MAX_FUTURE_SKEW_MS || now - payload._ts > MAX_FORM_AGE_MS) {
+      return { valid: false, isSpam: true, reason: 'stale_or_future_timestamp', errors: {} };
+    }
+  }
+
+  // Reject CRLF header injection & SQLi / XSS / template injection in optional fields
   for (const field of ['country', 'neet', 'pcb', 'message']) {
     const val = payload[field];
     if (val !== undefined && val !== null) {
       if (typeof val !== 'string') {
         return { valid: false, isMalicious: true, reason: 'invalid_field_type', errors: {} };
       }
+      if (field !== 'message' && hasCrlf(val)) {
+        return { valid: false, isMalicious: true, reason: `crlf_${field}`, errors: {} };
+      }
       if (hasDangerousPayload(val)) {
         return { valid: false, isMalicious: true, reason: `injection_${field}`, errors: {} };
       }
+    }
+  }
+
+  // Also reject injection/CRLF in required fields if strings contain attack signatures
+  for (const field of ['name', 'phone', 'email']) {
+    const val = payload[field];
+    if (typeof val === 'string' && (hasCrlf(val) || hasDangerousPayload(val))) {
+      return { valid: false, isMalicious: true, reason: `injection_${field}`, errors: {} };
     }
   }
 
@@ -242,7 +378,7 @@ function validateCounsellingData(payload) {
   const sanitized = {
     name: payload.name.trim().replace(/ +/g, ' '),
     phone: payload.phone,
-    email: payload.email,
+    email: payload.email.toLowerCase(),
     country: sanitizeText(payload.country, 60),
     neet: sanitizeText(payload.neet, 60),
     pcb: sanitizeText(payload.pcb, 100),
@@ -256,14 +392,40 @@ function safeJsonParse(raw) {
   if (/"(?:__proto__|constructor|prototype)"\s*:/i.test(raw)) {
     throw { status: 400, reason: 'prototype_pollution', message: 'Invalid request payload.' };
   }
-  return JSON.parse(raw);
+  const parsed = JSON.parse(raw);
+  if (parsed && typeof parsed === 'object' && hasPrototypePollutionKeys(parsed)) {
+    throw { status: 400, reason: 'prototype_pollution', message: 'Invalid request payload.' };
+  }
+  return parsed;
 }
 
 function parseRequestBody(req) {
   return new Promise((resolve, reject) => {
+    const contentLengthHeader = req && req.headers && req.headers['content-length'];
+    if (contentLengthHeader !== undefined) {
+      const declaredLen = Number(contentLengthHeader);
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_BODY_BYTES) {
+        reject({ status: 413, reason: 'payload_too_large', message: 'Request payload is too large.' });
+        return;
+      }
+    }
+
     if (req.body !== undefined && req.body !== null) {
       if (typeof req.body === 'object') {
-        resolve(req.body);
+        try {
+          const serialized = JSON.stringify(req.body);
+          if (Buffer.byteLength(serialized, 'utf8') > MAX_BODY_BYTES) {
+            reject({ status: 413, reason: 'payload_too_large', message: 'Request payload is too large.' });
+            return;
+          }
+          if (hasPrototypePollutionKeys(req.body)) {
+            reject({ status: 400, reason: 'prototype_pollution', message: 'Invalid request payload.' });
+            return;
+          }
+          resolve(req.body);
+        } catch (_) {
+          reject({ status: 400, reason: 'invalid_json', message: 'Invalid JSON request body.' });
+        }
         return;
       }
       if (typeof req.body === 'string') {
@@ -317,122 +479,181 @@ function parseRequestBody(req) {
   });
 }
 
-function sendJson(res, statusCode, body) {
-  res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+function setApiSecurityHeaders(res, trustedOrigin) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
   res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  res.setHeader('Vary', 'Origin');
+  if (trustedOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', trustedOrigin);
+  }
+}
+
+function sendJson(res, statusCode, body, trustedOrigin = null) {
+  res.statusCode = statusCode;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  setApiSecurityHeaders(res, trustedOrigin);
   res.end(JSON.stringify(body));
 }
 
 async function handler(req, res) {
   const clientIp = getClientIp(req);
+  const origin = req && req.headers && req.headers.origin;
+  const referer = req && req.headers && req.headers.referer;
+  const trustedOrigin = origin ? parseTrustedOrigin(origin) : null;
 
-  // Path traversal guard
-  if (hasPathTraversal(req.url || '')) {
-    logSecurityEvent('traversal_blocked', clientIp, 'path_traversal');
-    return sendJson(res, 400, {
-      success: false,
-      message: 'Invalid request path.'
-    });
-  }
-
-  // Only allow POST (explicitly blocks GET reads of student enquiries)
-  if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST');
-    logSecurityEvent('invalid_method', clientIp, req.method || 'unknown');
-    return sendJson(res, 405, {
-      success: false,
-      message: 'Method not allowed.'
-    });
-  }
-
-  // Enforce JSON Content-Type (blocks multipart file uploads and simple HTML form CSRF)
-  const contentType = (req.headers && req.headers['content-type']) || '';
-  if (!contentType.toLowerCase().includes('application/json')) {
-    logSecurityEvent('invalid_content_type', clientIp, contentType.slice(0, 40));
-    return sendJson(res, 415, {
-      success: false,
-      message: 'Unsupported Media Type. Use application/json.'
-    });
-  }
-
-  // CSRF: Block cross-site Fetch Metadata and untrusted Origin/Referer headers
-  const secFetchSite = req.headers && req.headers['sec-fetch-site'];
-  if (typeof secFetchSite === 'string' && secFetchSite.toLowerCase() === 'cross-site') {
-    logSecurityEvent('csrf_blocked', clientIp, 'sec_fetch_cross_site');
-    return sendJson(res, 403, {
-      success: false,
-      message: 'Forbidden request origin.'
-    });
-  }
-
-  const origin = req.headers && req.headers.origin;
-  const referer = req.headers && req.headers.referer;
-  if ((origin && !isAllowedOriginHeader(origin)) || (!origin && referer && !isAllowedOriginHeader(referer))) {
-    logSecurityEvent('csrf_blocked', clientIp, 'untrusted_origin');
-    return sendJson(res, 403, {
-      success: false,
-      message: 'Forbidden request origin.'
-    });
-  }
-
-  // Rate limiting (per-IP & global burst)
-  const rateCheck = checkRateLimit(clientIp);
-  if (!rateCheck.allowed) {
-    res.setHeader('Retry-After', String(rateCheck.retryAfterSec));
-    logSecurityEvent('rate_limited', clientIp, rateCheck.scope);
-    return sendJson(res, 429, {
-      success: false,
-      message: 'Too many requests. Please wait a minute before trying again.'
-    });
-  }
-
-  let payload;
   try {
-    payload = await parseRequestBody(req);
-  } catch (err) {
-    logSecurityEvent(err.reason || 'bad_payload', clientIp, String(err.status || 400));
-    return sendJson(res, err.status || 400, {
+    // Path traversal guard
+    if (hasPathTraversal((req && req.url) || '')) {
+      logSecurityEvent('traversal_blocked', clientIp, 'path_traversal');
+      return sendJson(res, 400, {
+        success: false,
+        message: 'Invalid request path.'
+      });
+    }
+
+    // Strict CORS preflight handling (never wildcard *)
+    if (req.method === 'OPTIONS') {
+      if (origin && !trustedOrigin) {
+        logSecurityEvent('cors_preflight_blocked', clientIp, 'untrusted_origin');
+        return sendJson(res, 403, {
+          success: false,
+          message: 'Forbidden request origin.'
+        });
+      }
+      setApiSecurityHeaders(res, trustedOrigin);
+      res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Requested-With');
+      res.setHeader('Access-Control-Max-Age', '600');
+      res.statusCode = 204;
+      return res.end();
+    }
+
+    // Only allow POST (explicitly blocks GET/PUT/PATCH/DELETE access to student enquiries)
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST, OPTIONS');
+      logSecurityEvent('invalid_method', clientIp, (req && req.method) || 'unknown');
+      return sendJson(res, 405, {
+        success: false,
+        message: 'Method not allowed.'
+      });
+    }
+
+    // Enforce exact JSON Content-Type (blocks multipart uploads and simple HTML form CSRF)
+    const contentType = (req.headers && req.headers['content-type']) || '';
+    const mediaType = contentType.split(';')[0].trim().toLowerCase();
+    if (mediaType !== 'application/json') {
+      logSecurityEvent('invalid_content_type', clientIp, mediaType.slice(0, 40));
+      return sendJson(res, 415, {
+        success: false,
+        message: 'Unsupported Media Type. Use application/json.'
+      });
+    }
+
+    // CSRF: Block cross-site Fetch Metadata and untrusted Origin/Referer headers
+    const secFetchSite = req.headers && req.headers['sec-fetch-site'];
+    if (typeof secFetchSite === 'string' && secFetchSite.toLowerCase() === 'cross-site') {
+      logSecurityEvent('csrf_blocked', clientIp, 'sec_fetch_cross_site');
+      return sendJson(res, 403, {
+        success: false,
+        message: 'Forbidden request origin.'
+      });
+    }
+
+    if ((origin && !trustedOrigin) || (!origin && referer && !isAllowedOriginHeader(referer))) {
+      logSecurityEvent('csrf_blocked', clientIp, 'untrusted_origin');
+      return sendJson(res, 403, {
+        success: false,
+        message: 'Forbidden request origin.'
+      });
+    }
+
+    // Rate limiting (per-IP & global burst)
+    const rateCheck = checkRateLimit(clientIp);
+    if (!rateCheck.allowed) {
+      res.setHeader('Retry-After', String(rateCheck.retryAfterSec));
+      logSecurityEvent('rate_limited', clientIp, rateCheck.scope);
+      return sendJson(res, 429, {
+        success: false,
+        message: 'Too many requests. Please wait a minute before trying again.'
+      }, trustedOrigin);
+    }
+
+    let payload;
+    try {
+      payload = await parseRequestBody(req);
+    } catch (err) {
+      logSecurityEvent((err && err.reason) || 'bad_payload', clientIp, String((err && err.status) || 400));
+      return sendJson(res, (err && err.status) || 400, {
+        success: false,
+        message: (err && err.message) || 'Invalid request payload.'
+      }, trustedOrigin);
+    }
+
+    const result = validateCounsellingData(payload);
+    if (result.isSpam) {
+      logSecurityEvent('spam_blocked', clientIp, result.reason);
+      return sendJson(res, 400, {
+        success: false,
+        message: 'Unable to process submission. Please try again.'
+      }, trustedOrigin);
+    }
+
+    if (result.isMalicious) {
+      logSecurityEvent('injection_blocked', clientIp, result.reason);
+      return sendJson(res, 400, {
+        success: false,
+        message: 'Invalid characters detected in submission. Please review and try again.'
+      }, trustedOrigin);
+    }
+
+    if (!result.valid) {
+      return sendJson(res, 400, {
+        success: false,
+        message: 'Please correct the invalid fields before submitting.',
+        errors: result.errors
+      }, trustedOrigin);
+    }
+
+    // Per-contact duplicate submission throttle (hashed fingerprint, zero PII retained)
+    const contactCheck = checkContactThrottle(result.data.phone, result.data.email);
+    if (!contactCheck.allowed) {
+      res.setHeader('Retry-After', String(contactCheck.retryAfterSec));
+      logSecurityEvent('duplicate_throttled', clientIp, 'contact_window');
+      return sendJson(res, 429, {
+        success: false,
+        message: 'Your request was already received. Please wait a minute before submitting again.'
+      }, trustedOrigin);
+    }
+
+    // Do NOT report successful submission unless an approved delivery destination is configured and confirms delivery
+    if (!isDeliveryConfigured()) {
+      logSecurityEvent('delivery_not_configured', clientIp, 'no_destination');
+      return sendJson(res, 503, {
+        success: false,
+        delivered: false,
+        code: 'DELIVERY_UNAVAILABLE',
+        message: DELIVERY_UNAVAILABLE_MESSAGE
+      }, trustedOrigin);
+    }
+
+    // NEVER include submitted student PII (name, phone, email, NEET) in API responses or logs
+    return sendJson(res, 200, {
+      success: true,
+      delivered: true,
+      message: GENERIC_SUCCESS_MESSAGE
+    }, trustedOrigin);
+  } catch (_) {
+    logSecurityEvent('internal_error', clientIp, 'unhandled_exception');
+    return sendJson(res, 500, {
       success: false,
-      message: err.message || 'Invalid request payload.'
+      message: 'Unable to process your request right now. Please try again later.'
     });
   }
-
-  const result = validateCounsellingData(payload);
-  if (result.isSpam) {
-    logSecurityEvent('spam_honeypot', clientIp, result.reason);
-    return sendJson(res, 400, {
-      success: false,
-      message: 'Unable to process submission. Please try again.'
-    });
-  }
-
-  if (result.isMalicious) {
-    logSecurityEvent('injection_blocked', clientIp, result.reason);
-    return sendJson(res, 400, {
-      success: false,
-      message: 'Invalid characters detected in submission. Please review and try again.'
-    });
-  }
-
-  if (!result.valid) {
-    return sendJson(res, 400, {
-      success: false,
-      message: 'Please correct the invalid fields before submitting.',
-      errors: result.errors
-    });
-  }
-
-  // NEVER include submitted student PII (name, phone, email, NEET) in the API response
-  return sendJson(res, 200, {
-    success: true,
-    message: GENERIC_SUCCESS_MESSAGE
-  });
 }
 
 module.exports = handler;
@@ -443,8 +664,12 @@ module.exports.isValidEmailAddress = isValidEmailAddress;
 module.exports.hasDangerousPayload = hasDangerousPayload;
 module.exports.sanitizeText = sanitizeText;
 module.exports.isAllowedOriginHeader = isAllowedOriginHeader;
+module.exports.parseTrustedOrigin = parseTrustedOrigin;
 module.exports.hasPathTraversal = hasPathTraversal;
 module.exports.checkRateLimit = checkRateLimit;
+module.exports.checkContactThrottle = checkContactThrottle;
 module.exports.resetRateLimitStore = resetRateLimitStore;
 module.exports.ERROR_MESSAGES = ERROR_MESSAGES;
 module.exports.GENERIC_SUCCESS_MESSAGE = GENERIC_SUCCESS_MESSAGE;
+module.exports.DELIVERY_UNAVAILABLE_MESSAGE = DELIVERY_UNAVAILABLE_MESSAGE;
+module.exports.isDeliveryConfigured = isDeliveryConfigured;

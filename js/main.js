@@ -298,6 +298,7 @@ document.addEventListener('DOMContentLoaded', () => {
               Book My Free Counselling Session
             </button>
           </div>
+          <div id="mFormStatus" role="status" aria-live="polite" class="hidden rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 leading-relaxed"></div>
         </form>
       </div>
     `;
@@ -311,7 +312,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const nameError = document.getElementById('mNameError');
     const phoneError = document.getElementById('mPhoneError');
     const emailError = document.getElementById('mEmailError');
+    const formStatus = document.getElementById('mFormStatus');
     const submitBtn = modalForm ? modalForm.querySelector('button[type="submit"]') : null;
+
+    const UNAVAILABLE_MSG =
+      'Online counselling form delivery is currently unavailable, so your enquiry was not submitted automatically. Please contact our counselling desk directly at +91 77606 65912, WhatsApp, or info@globalmbbsabroad.com.';
+
+    function showModalNotice(msg) {
+      if (formStatus) {
+        formStatus.textContent = String(msg);
+        formStatus.classList.remove('hidden');
+      }
+      showToast(String(msg));
+    }
 
     const normalClasses = ['border-slate-300', 'focus:border-teal-600', 'focus:ring-teal-100'];
     const invalidClasses = ['border-red-500', 'focus:border-red-500', 'focus:ring-red-100'];
@@ -411,11 +424,13 @@ document.addEventListener('DOMContentLoaded', () => {
         _ts: formLoadedAt
       };
 
-      const fallbackMsg = 'Thank you! Your free counselling session has been scheduled. A medical admission advisor will contact you shortly.';
+      if (formStatus) {
+        formStatus.textContent = '';
+        formStatus.classList.add('hidden');
+      }
 
       if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
-        closeModal();
-        showToast(fallbackMsg);
+        showModalNotice(UNAVAILABLE_MSG);
         return;
       }
 
@@ -431,16 +446,11 @@ document.addEventListener('DOMContentLoaded', () => {
           },
           body: JSON.stringify(payload)
         });
-        if (res.status === 404 || res.status === 405 || res.status === 501) {
-          closeModal();
-          showToast(fallbackMsg);
-          return;
-        }
         let data = null;
         try { data = await res.json(); } catch (_) {}
-        if (res.ok && data && data.success) {
+        if (res.ok && data && data.success === true && data.delivered === true) {
           closeModal();
-          showToast(data.message || fallbackMsg);
+          showToast(data.message || 'Thank you! Your admission counselling request has been received.');
           return;
         }
         if (res.status === 400 && data && data.errors) {
@@ -449,10 +459,9 @@ document.addEventListener('DOMContentLoaded', () => {
           if (data.errors.email) setInvalid(emailInput, emailError, data.errors.email);
           return;
         }
-        showToast((data && data.message) || 'Unable to submit your request right now. Please try again.');
+        showModalNotice((data && data.message) || UNAVAILABLE_MSG);
       } catch (_) {
-        closeModal();
-        showToast(fallbackMsg);
+        showModalNotice('Network error while submitting your request. Your enquiry was not submitted. Please contact us directly at +91 77606 65912 or info@globalmbbsabroad.com.');
       } finally {
         isModalSubmitting = false;
         if (submitBtn) submitBtn.disabled = false;
@@ -482,6 +491,10 @@ document.addEventListener('DOMContentLoaded', () => {
       const categoryName = category.split('–')[0].trim();
       const pcbIsLowGeneral = (pcb === '40% – 50%') && isGeneral;
       const pcbIsReservedBorderline = (pcb === '40% – 50%') && !isGeneral;
+
+      const safePcb = escapeHtml(pcb);
+      const safeCategoryName = escapeHtml(categoryName);
+      const safeCountry = escapeHtml(country);
 
       let status = '';
       let headline = '';
@@ -543,8 +556,8 @@ document.addEventListener('DOMContentLoaded', () => {
           iconBg = 'bg-amber-500';
           titleColor = 'text-amber-950';
           descColor = 'text-amber-900';
-          reason = `Your 12th PCB aggregate (${pcb}) satisfies the statutory academic requirement for ${categoryName}. Your eligibility is currently provisional pending your NEET 2027 examination score and qualifying percentile.`;
-          subReason = `You can pre-book personalized university counselling, explore accredited colleges in ${country}, and reserve admission seats provisionally. Final admission and NMC compliance will be validated once your NEET 2027 scorecard is issued.`;
+          reason = `Your 12th PCB aggregate (${safePcb}) satisfies the statutory academic requirement for ${safeCategoryName}. Your eligibility is currently provisional pending your NEET 2027 examination score and qualifying percentile.`;
+          subReason = `You can pre-book personalized university counselling, explore accredited colleges in ${safeCountry}, and reserve admission seats provisionally. Final admission and NMC compliance will be validated once your NEET 2027 scorecard is issued.`;
         }
       } else if (neet === 'Yes – NEET Qualified') {
         if (pcbIsLowGeneral) {
@@ -573,7 +586,7 @@ document.addEventListener('DOMContentLoaded', () => {
           subReason = 'Our senior advisors will examine your documentation to verify institutional NMC compliance and NMAT exam requirements for your selected Philippine university.';
         } else if (pcbIsReservedBorderline) {
           status = 'Additional Verification Required';
-          headline = `Additional Verification Required – University-Specific Cutoffs in ${country}`;
+          headline = `Additional Verification Required – University-Specific Cutoffs in ${safeCountry}`;
           icon = '<svg class="w-5 h-5 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>';
           badgeClass = 'bg-indigo-100 text-indigo-800 border border-indigo-300';
           bannerBorder = 'border-indigo-200';
@@ -581,11 +594,11 @@ document.addEventListener('DOMContentLoaded', () => {
           iconBg = 'bg-indigo-600';
           titleColor = 'text-indigo-950';
           descColor = 'text-indigo-900';
-          reason = `You meet the statutory minimum NMC requirement of 40% PCB for ${categoryName} with NEET qualification. However, specific medical universities in ${country} enforce institutional cutoffs (such as minimum 50% overall in PCB or 50% individual score in Biology) or require internal entrance evaluations / interviews.`;
-          subReason = `A personalized transcript review is required to match your exact subject-wise marks with eligible, NMC-compliant medical universities in ${country}.`;
+          reason = `You meet the statutory minimum NMC requirement of 40% PCB for ${safeCategoryName} with NEET qualification. However, specific medical universities in ${safeCountry} enforce institutional cutoffs (such as minimum 50% overall in PCB or 50% individual score in Biology) or require internal entrance evaluations / interviews.`;
+          subReason = `A personalized transcript review is required to match your exact subject-wise marks with eligible, NMC-compliant medical universities in ${safeCountry}.`;
         } else {
           status = 'Eligible';
-          headline = `Eligible for MBBS in ${country}`;
+          headline = `Eligible for MBBS in ${safeCountry}`;
           icon = '✓';
           badgeClass = 'bg-emerald-100 text-emerald-800 border border-emerald-300';
           bannerBorder = 'border-emerald-200';
@@ -593,7 +606,7 @@ document.addEventListener('DOMContentLoaded', () => {
           iconBg = 'bg-emerald-600';
           titleColor = 'text-emerald-950';
           descColor = 'text-emerald-900';
-          reason = `Congratulations! You fulfill both statutory NMC requirements (NEET-UG qualification and valid 10+2 PCB aggregate for ${categoryName}) and standard university admission standards for recognized medical universities in ${country}.`;
+          reason = `Congratulations! You fulfill both statutory NMC requirements (NEET-UG qualification and valid 10+2 PCB aggregate for ${safeCategoryName}) and standard university admission standards for recognized medical universities in ${safeCountry}.`;
           
           if (country === 'Russia') {
             subReason = 'Russian State Medical Universities offer 6-year NMC-compliant English-medium MD (General Medicine) programs with world-class clinical hospitals and direct bilateral government recognition.';
@@ -710,7 +723,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function updateCalculator() {
     const cKey = calcSelectCountry?.value || 'russia';
-    const data = countryFeeData[cKey] || countryFeeData.russia;
+    const data = Object.prototype.hasOwnProperty.call(countryFeeData, cKey) ? countryFeeData[cKey] : countryFeeData.russia;
 
     if (calcResultBox) {
       calcResultBox.innerHTML = `
