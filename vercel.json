@@ -2,41 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "cleanUrls": false,
   "trailingSlash": false,
-  "redirects": [
-    {
-      "source": "/:path*",
-      "has": [
-        {
-          "type": "host",
-          "value": "globalmbbsabroad.in"
-        }
-      ],
-      "destination": "https://globalmbbsabroad.com/:path*",
-      "permanent": true
-    },
-    {
-      "source": "/:path*",
-      "has": [
-        {
-          "type": "host",
-          "value": "www.globalmbbsabroad.in"
-        }
-      ],
-      "destination": "https://globalmbbsabroad.com/:path*",
-      "permanent": true
-    },
-    {
-      "source": "/:path*",
-      "has": [
-        {
-          "type": "host",
-          "value": "www.globalmbbsabroad.com"
-        }
-      ],
-      "destination": "https://globalmbbsabroad.com/:path*",
-      "permanent": true
-    }
-  ],
   "headers": [
     {
       "source": "/(.*)",
