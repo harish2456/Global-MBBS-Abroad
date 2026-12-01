@@ -148,7 +148,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function openModal(title, contentHtml) {
     if (!genericModal) return;
-    modalTitle.innerHTML = title;
+    modalTitle.textContent = title;
     modalBody.innerHTML = contentHtml;
     genericModal.classList.remove('hidden');
     document.body.style.overflow = 'hidden';
@@ -559,27 +559,33 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         evt.preventDefault();
-        const name = document.getElementById('mName').value;
         closeModal();
-        showToast(`Thank you, ${name}! Your free counselling session has been scheduled. A medical admission advisor will contact you shortly.`);
+        showToast('Thank you! Your free counselling session has been scheduled. A medical admission advisor will contact you shortly.');
       });
     });
   });
 
-  // 10. Toast Notification System
+  // 10. Toast Notification System (XSS-safe)
   function showToast(message) {
     const existing = document.getElementById('toastNotification');
     if (existing) existing.remove();
 
     const toast = document.createElement('div');
     toast.id = 'toastNotification';
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
     toast.className = 'fixed bottom-24 right-6 z-50 max-w-sm bg-navy-900 text-white px-5 py-4 rounded-2xl shadow-2xl border border-sky-500/30 text-sm flex items-start gap-3 transform translate-y-10 opacity-0 transition-all duration-300';
-    toast.innerHTML = `
-      <div class="w-6 h-6 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center flex-shrink-0 mt-0.5">
-        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
-      </div>
-      <div class="flex-1">${message}</div>
-    `;
+
+    const iconWrap = document.createElement('div');
+    iconWrap.className = 'w-6 h-6 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center flex-shrink-0 mt-0.5';
+    iconWrap.innerHTML = '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>';
+
+    const textEl = document.createElement('div');
+    textEl.className = 'flex-1';
+    textEl.textContent = String(message);
+
+    toast.appendChild(iconWrap);
+    toast.appendChild(textEl);
     document.body.appendChild(toast);
 
     setTimeout(() => {

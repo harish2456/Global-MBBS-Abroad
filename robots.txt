@@ -1,4 +1,7 @@
 User-agent: *
 Allow: /
+Disallow: /audit_gallery.html
+Disallow: /api/
+Disallow: /scratch/
 
 Sitemap: https://globalmbbsabroad.com/sitemap.xml

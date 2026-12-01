@@ -1,0 +1,13 @@
+.git/
+.gitignore
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.log
+node_modules/
+scratch/
+security/
+SECURITY.md
+audit_gallery.html

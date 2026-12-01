@@ -124,6 +124,53 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  // Security helper: HTML escape for dynamic text inside templates
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  // Shared strict validators for counselling modal forms
+  const COUNSELLING_ERRORS = Object.freeze({
+    name: 'Please enter a valid student name (minimum 3 letters).',
+    phone: 'Please enter a valid 10-digit mobile number.',
+    email: 'Please enter a valid email address.'
+  });
+
+  function isValidStudentName(value) {
+    if (typeof value !== 'string') return false;
+    if (!/^[A-Za-z ]+$/.test(value)) return false;
+    const trimmed = value.trim();
+    if (trimmed.length === 0 || trimmed.length > 100) return false;
+    return trimmed.replace(/ +/g, '').length >= 3;
+  }
+
+  function isValidPhoneNumber(value) {
+    return typeof value === 'string' && /^[0-9]{10}$/.test(value);
+  }
+
+  function isValidEmailAddress(value) {
+    if (typeof value !== 'string') return false;
+    if (value.length === 0 || value.length > 254 || /\s/.test(value)) return false;
+    const parts = value.split('@');
+    if (parts.length !== 2) return false;
+    const [localPart, domainPart] = parts;
+    if (!localPart || localPart.length > 64) return false;
+    if (!domainPart || domainPart.length < 3 || domainPart.length > 253) return false;
+    if (!/^[A-Za-z0-9_%+-]+(?:\.[A-Za-z0-9_%+-]+)*$/.test(localPart)) return false;
+    const labels = domainPart.split('.');
+    if (labels.length < 2) return false;
+    const labelRe = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+    for (let i = 0; i < labels.length; i++) {
+      if (!labelRe.test(labels[i])) return false;
+    }
+    return /^[A-Za-z]{2,63}$/.test(labels[labels.length - 1]);
+  }
+
   // 4. Modal System
   const genericModal = document.getElementById('genericModal');
   const modalBackdrop = document.getElementById('modalBackdrop');
@@ -133,8 +180,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function openModal(title, contentHtml) {
     if (!genericModal) return;
-    modalTitle.innerHTML = title;
-    modalBody.innerHTML = contentHtml;
+    if (modalTitle) modalTitle.textContent = title;
+    if (modalBody) modalBody.innerHTML = contentHtml;
     genericModal.classList.remove('hidden');
     document.body.style.overflow = 'hidden';
   }
@@ -153,20 +200,27 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // 5. Toast Notification System
+  // 5. Toast Notification System (XSS-safe textContent rendering)
   function showToast(message) {
     const existing = document.getElementById('toastNotification');
     if (existing) existing.remove();
 
     const toast = document.createElement('div');
     toast.id = 'toastNotification';
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
     toast.className = 'fixed bottom-24 right-6 z-50 max-w-sm bg-navy-950 text-white px-5 py-4 rounded-2xl shadow-2xl border border-sky-500/30 text-sm flex items-start gap-3 transform translate-y-10 opacity-0 transition-all duration-300';
-    toast.innerHTML = `
-      <div class="w-6 h-6 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center flex-shrink-0 mt-0.5">
-        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
-      </div>
-      <div class="flex-1">${message}</div>
-    `;
+
+    const iconWrap = document.createElement('div');
+    iconWrap.className = 'w-6 h-6 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center flex-shrink-0 mt-0.5';
+    iconWrap.innerHTML = '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>';
+
+    const textEl = document.createElement('div');
+    textEl.className = 'flex-1';
+    textEl.textContent = String(message);
+
+    toast.appendChild(iconWrap);
+    toast.appendChild(textEl);
     document.body.appendChild(toast);
 
     setTimeout(() => {
@@ -183,57 +237,53 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // 6. Free Counselling Modal Trigger (Gold button & CTA)
   function openCounsellingModal(prefillCountry = '', prefillNeet = '') {
+    const safeCountry = String(prefillCountry || '');
+    const safeNeet = String(prefillNeet || '');
+    const formLoadedAt = Date.now();
     const content = `
       <div class="space-y-4">
         <p class="text-slate-600 text-sm">Speak with our senior medical admission counsellor for personalized university guidance, official fee structures, and end-to-end admission support.</p>
-        <form id="modalCounsellingForm" class="space-y-3">
+        <form id="modalCounsellingForm" class="space-y-3" novalidate>
+          <div style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;" aria-hidden="true">
+            <label for="mWebsite">Website</label>
+            <input type="text" id="mWebsite" name="website" tabindex="-1" autocomplete="off" />
+          </div>
           <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">Student Full Name *</label>
-            <input type="text" id="mName" required placeholder="Enter student's full name" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-100 text-sm outline-none transition" />
+            <label for="mName" class="block text-xs font-bold text-slate-700 mb-1">Student Full Name *</label>
+            <input type="text" id="mName" name="name" required aria-describedby="mNameError" placeholder="Enter student's full name" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-100 text-sm outline-none transition" />
+            <p id="mNameError" role="alert" aria-live="polite" class="hidden text-xs text-red-600 mt-1 font-medium"></p>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">WhatsApp / Phone *</label>
-              <input 
-                type="tel" 
-                id="mPhone" 
-                name="phone"
-                required 
-                inputmode="numeric"
-                autocomplete="tel"
-                minlength="10"
-                maxlength="10" 
-                pattern="[0-9]{10}" 
-                placeholder="10-digit mobile number" 
-                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-100 text-sm outline-none transition" 
-                oninput="this.value = this.value.replace(/\D/g, '').slice(0, 10); if (this.value.length === 10) { this.setCustomValidity(''); document.getElementById('mPhoneError')?.classList.add('hidden'); this.classList.remove('border-rose-500', 'focus:border-rose-500', 'focus:ring-rose-100'); } else { this.setCustomValidity('Please enter a valid 10-digit mobile number.'); }"
-                oninvalid="this.setCustomValidity('Please enter a valid 10-digit mobile number.'); document.getElementById('mPhoneError')?.classList.remove('hidden'); this.classList.add('border-rose-500', 'focus:border-rose-500', 'focus:ring-rose-100');"
-              />
-              <p id="mPhoneError" class="hidden text-xs text-rose-600 mt-1 font-medium">Please enter a valid 10-digit mobile number.</p>
+              <label for="mPhone" class="block text-xs font-bold text-slate-700 mb-1">WhatsApp / Phone *</label>
+              <input type="tel" id="mPhone" name="phone" required inputmode="numeric" autocomplete="tel" pattern="[0-9]{10}" aria-describedby="mPhoneError" placeholder="10-digit mobile number" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-100 text-sm outline-none transition" />
+              <p id="mPhoneError" role="alert" aria-live="polite" class="hidden text-xs text-red-600 mt-1 font-medium"></p>
             </div>
             <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Email Address</label>
-              <input type="email" id="mEmail" placeholder="student@example.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-100 text-sm outline-none transition" />
+              <label for="mEmail" class="block text-xs font-bold text-slate-700 mb-1">Email Address *</label>
+              <input type="email" id="mEmail" name="email" required aria-describedby="mEmailError" placeholder="student@example.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-100 text-sm outline-none transition" />
+              <p id="mEmailError" role="alert" aria-live="polite" class="hidden text-xs text-red-600 mt-1 font-medium"></p>
             </div>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Preferred Country</label>
-              <select id="mCountry" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-100 text-sm outline-none transition bg-white">
+              <label for="mCountry" class="block text-xs font-bold text-slate-700 mb-1">Preferred Country</label>
+              <select id="mCountry" name="country" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-100 text-sm outline-none transition bg-white">
                 <option value="">Any Preferred Country</option>
-                <option value="Russia" ${prefillCountry === 'Russia' ? 'selected' : ''}>Russia</option>
-                <option value="Georgia" ${prefillCountry === 'Georgia' ? 'selected' : ''}>Georgia</option>
-                <option value="Kazakhstan" ${prefillCountry === 'Kazakhstan' ? 'selected' : ''}>Kazakhstan</option>
-                <option value="Uzbekistan" ${prefillCountry === 'Uzbekistan' ? 'selected' : ''}>Uzbekistan</option>
-                <option value="Philippines" ${prefillCountry === 'Philippines' ? 'selected' : ''}>Philippines</option>
+                <option value="Russia" ${safeCountry === 'Russia' ? 'selected' : ''}>Russia</option>
+                <option value="Georgia" ${safeCountry === 'Georgia' ? 'selected' : ''}>Georgia</option>
+                <option value="Kazakhstan" ${safeCountry === 'Kazakhstan' ? 'selected' : ''}>Kazakhstan</option>
+                <option value="Uzbekistan" ${safeCountry === 'Uzbekistan' ? 'selected' : ''}>Uzbekistan</option>
+                <option value="Kyrgyzstan" ${safeCountry === 'Kyrgyzstan' ? 'selected' : ''}>Kyrgyzstan</option>
+                <option value="Armenia" ${safeCountry === 'Armenia' ? 'selected' : ''}>Armenia</option>
               </select>
             </div>
             <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">NEET Status</label>
-              <select id="mNeet" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-100 text-sm outline-none transition bg-white">
-                <option value="Yes" ${prefillNeet.includes('Yes') ? 'selected' : ''}>Qualified (NEET 2024/2025/2026)</option>
-                <option value="Appearing" ${prefillNeet.includes('Appearing') ? 'selected' : ''}>Appearing in NEET 2027</option>
-                <option value="No" ${prefillNeet.includes('No') || prefillNeet.includes('Not') ? 'selected' : ''}>Not Qualified / Not Appeared</option>
+              <label for="mNeet" class="block text-xs font-bold text-slate-700 mb-1">NEET Status</label>
+              <select id="mNeet" name="neet" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-teal-600 focus:ring-2 focus:ring-teal-100 text-sm outline-none transition bg-white">
+                <option value="Yes" ${safeNeet.includes('Yes') ? 'selected' : ''}>Qualified (NEET 2024/2025/2026)</option>
+                <option value="Appearing" ${safeNeet.includes('Appearing') ? 'selected' : ''}>Appearing in NEET 2027</option>
+                <option value="No" ${safeNeet.includes('No') || safeNeet.includes('Not') ? 'selected' : ''}>Not Qualified / Not Appeared</option>
               </select>
             </div>
           </div>
@@ -247,76 +297,160 @@ document.addEventListener('DOMContentLoaded', () => {
     `;
     openModal("Book Free 1-on-1 MBBS Counselling", content);
 
+    const modalForm = document.getElementById('modalCounsellingForm');
+    const nameInput = document.getElementById('mName');
     const phoneInput = document.getElementById('mPhone');
+    const emailInput = document.getElementById('mEmail');
+    const websiteInput = document.getElementById('mWebsite');
+    const nameError = document.getElementById('mNameError');
     const phoneError = document.getElementById('mPhoneError');
+    const emailError = document.getElementById('mEmailError');
+    const submitBtn = modalForm ? modalForm.querySelector('button[type="submit"]') : null;
 
-    if (phoneInput) {
-      phoneInput.addEventListener('keydown', (e) => {
-        const allowedKeys = ['Backspace', 'Delete', 'Tab', 'Escape', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'];
-        if (allowedKeys.includes(e.key) || e.ctrlKey || e.metaKey) {
-          return;
-        }
-        if (!/^[0-9]$/.test(e.key)) {
-          e.preventDefault();
-          return;
-        }
-        const hasSelection = phoneInput.selectionStart !== phoneInput.selectionEnd;
-        if (!hasSelection && phoneInput.value.length >= 10) {
-          e.preventDefault();
-          return;
-        }
-      });
+    const normalClasses = ['border-slate-300', 'focus:border-teal-600', 'focus:ring-teal-100'];
+    const invalidClasses = ['border-red-500', 'focus:border-red-500', 'focus:ring-red-100'];
 
-      phoneInput.addEventListener('paste', (e) => {
-        e.preventDefault();
-        const clipboardData = e.clipboardData || window.clipboardData;
-        const pastedText = clipboardData ? clipboardData.getData('text') : '';
-        const digitsOnly = pastedText.replace(/\D/g, '');
-        const currentVal = phoneInput.value;
-        const start = phoneInput.selectionStart || 0;
-        const end = phoneInput.selectionEnd || 0;
-        const newVal = (currentVal.slice(0, start) + digitsOnly + currentVal.slice(end)).slice(0, 10);
-        phoneInput.value = newVal;
-        phoneInput.dispatchEvent(new Event('input'));
-      });
-
-      phoneInput.addEventListener('input', () => {
-        const cleaned = phoneInput.value.replace(/\D/g, '').slice(0, 10);
-        if (phoneInput.value !== cleaned) {
-          phoneInput.value = cleaned;
-        }
-        if (cleaned.length === 10) {
-          phoneInput.setCustomValidity('');
-          if (phoneError) phoneError.classList.add('hidden');
-          phoneInput.classList.remove('border-rose-500', 'focus:border-rose-500', 'focus:ring-rose-100');
-        } else {
-          phoneInput.setCustomValidity('Please enter a valid 10-digit mobile number.');
-        }
-      });
+    function setInvalid(inp, errEl, msg) {
+      if (errEl) {
+        errEl.textContent = msg;
+        errEl.classList.remove('hidden');
+      }
+      if (inp) {
+        inp.classList.remove(...normalClasses);
+        inp.classList.add(...invalidClasses);
+        inp.style.borderColor = '#dc2626';
+        inp.setAttribute('aria-invalid', 'true');
+      }
     }
 
-    const modalForm = document.getElementById('modalCounsellingForm');
-    modalForm?.addEventListener('submit', (evt) => {
-      const pInput = document.getElementById('mPhone');
-      const pError = document.getElementById('mPhoneError');
-      const pVal = pInput ? pInput.value.replace(/\D/g, '') : '';
+    function setValid(inp, errEl) {
+      if (errEl) {
+        errEl.textContent = '';
+        errEl.classList.add('hidden');
+      }
+      if (inp) {
+        inp.classList.remove(...invalidClasses);
+        inp.classList.add(...normalClasses);
+        inp.style.borderColor = '';
+        inp.removeAttribute('aria-invalid');
+      }
+    }
 
-      if (pVal.length !== 10) {
-        evt.preventDefault();
-        if (pInput) {
-          pInput.setCustomValidity('Please enter a valid 10-digit mobile number.');
-          if (pError) pError.classList.remove('hidden');
-          pInput.classList.add('border-rose-500', 'focus:border-rose-500', 'focus:ring-rose-100');
-          pInput.reportValidity();
-          pInput.focus();
-        }
+    const validateMName = () => {
+      if (!isValidStudentName(nameInput ? nameInput.value : '')) {
+        setInvalid(nameInput, nameError, COUNSELLING_ERRORS.name);
+        return false;
+      }
+      setValid(nameInput, nameError);
+      return true;
+    };
+
+    const validateMPhone = () => {
+      if (!isValidPhoneNumber(phoneInput ? phoneInput.value : '')) {
+        setInvalid(phoneInput, phoneError, COUNSELLING_ERRORS.phone);
+        return false;
+      }
+      setValid(phoneInput, phoneError);
+      return true;
+    };
+
+    const validateMEmail = () => {
+      if (!isValidEmailAddress(emailInput ? emailInput.value : '')) {
+        setInvalid(emailInput, emailError, COUNSELLING_ERRORS.email);
+        return false;
+      }
+      setValid(emailInput, emailError);
+      return true;
+    };
+
+    nameInput?.addEventListener('input', validateMName);
+    nameInput?.addEventListener('blur', validateMName);
+    phoneInput?.addEventListener('input', validateMPhone);
+    phoneInput?.addEventListener('blur', validateMPhone);
+    emailInput?.addEventListener('input', validateMEmail);
+    emailInput?.addEventListener('blur', validateMEmail);
+
+    if (modalForm) {
+      try {
+        Object.defineProperty(modalForm, 'submit', {
+          value: function() {
+            modalForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+          },
+          writable: false,
+          configurable: false
+        });
+      } catch (_) {}
+    }
+
+    let isModalSubmitting = false;
+    modalForm?.addEventListener('submit', async (evt) => {
+      evt.preventDefault();
+      if (isModalSubmitting) return;
+
+      const okName = validateMName();
+      const okPhone = validateMPhone();
+      const okEmail = validateMEmail();
+      if (!okName || !okPhone || !okEmail) {
+        (!okName ? nameInput : !okPhone ? phoneInput : emailInput)?.focus();
         return;
       }
 
-      evt.preventDefault();
-      const name = document.getElementById('mName').value;
-      closeModal();
-      showToast(`Thank you, ${name}! Your free counselling session has been scheduled. A medical admission advisor will contact you shortly.`);
+      const payload = {
+        name: nameInput.value,
+        phone: phoneInput.value,
+        email: emailInput.value,
+        country: document.getElementById('mCountry')?.value || '',
+        neet: document.getElementById('mNeet')?.value || '',
+        website: websiteInput ? websiteInput.value : '',
+        _ts: formLoadedAt
+      };
+
+      const fallbackMsg = 'Thank you! Your free counselling session has been scheduled. A medical admission advisor will contact you shortly.';
+
+      if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
+        closeModal();
+        showToast(fallbackMsg);
+        return;
+      }
+
+      isModalSubmitting = true;
+      if (submitBtn) submitBtn.disabled = true;
+
+      try {
+        const res = await fetch('/api/counselling', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest'
+          },
+          body: JSON.stringify(payload)
+        });
+        if (res.status === 404 || res.status === 405 || res.status === 501) {
+          closeModal();
+          showToast(fallbackMsg);
+          return;
+        }
+        let data = null;
+        try { data = await res.json(); } catch (_) {}
+        if (res.ok && data && data.success) {
+          closeModal();
+          showToast(data.message || fallbackMsg);
+          return;
+        }
+        if (res.status === 400 && data && data.errors) {
+          if (data.errors.name) setInvalid(nameInput, nameError, data.errors.name);
+          if (data.errors.phone) setInvalid(phoneInput, phoneError, data.errors.phone);
+          if (data.errors.email) setInvalid(emailInput, emailError, data.errors.email);
+          return;
+        }
+        showToast((data && data.message) || 'Unable to submit your request right now. Please try again.');
+      } catch (_) {
+        closeModal();
+        showToast(fallbackMsg);
+      } finally {
+        isModalSubmitting = false;
+        if (submitBtn) submitBtn.disabled = false;
+      }
     });
   }
 
@@ -498,19 +632,19 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2">
               <div class="flex justify-between py-1 border-b border-slate-100 sm:border-b-0">
                 <span class="text-slate-500">NEET Status:</span>
-                <span class="font-bold text-slate-800 text-right">${neet}</span>
+                <span class="font-bold text-slate-800 text-right">${escapeHtml(neet)}</span>
               </div>
               <div class="flex justify-between py-1 border-b border-slate-100 sm:border-b-0">
                 <span class="text-slate-500">12th PCB %:</span>
-                <span class="font-bold text-slate-800 text-right">${pcb}</span>
+                <span class="font-bold text-slate-800 text-right">${escapeHtml(pcb)}</span>
               </div>
               <div class="flex justify-between py-1 border-b border-slate-100 sm:border-b-0">
                 <span class="text-slate-500">Student Category:</span>
-                <span class="font-bold text-slate-800 text-right">${categoryName}</span>
+                <span class="font-bold text-slate-800 text-right">${escapeHtml(categoryName)}</span>
               </div>
               <div class="flex justify-between py-1 border-b border-slate-100 sm:border-b-0">
                 <span class="text-slate-500">Preferred Destination:</span>
-                <span class="font-bold text-teal-700 text-right">${country}</span>
+                <span class="font-bold text-teal-700 text-right">${escapeHtml(country)}</span>
               </div>
             </div>
           </div>
@@ -528,7 +662,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
           <!-- Action Buttons -->
           <div class="pt-2 flex flex-col sm:flex-row gap-2.5">
-            <button onclick="document.getElementById('genericModal').classList.add('hidden'); document.body.style.overflow=''; openCounsellingModal('${country}', '${neet}');" class="flex-1 btn-gold-primary py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md">
+            <button type="button" class="js-eligibility-counselling-btn flex-1 btn-gold-primary py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md">
               <span>Book Free Expert Counselling</span>
             </button>
             <a href="https://wa.me/917760665912?text=Hello%20Global%20MBBS%20Abroad,%20I%20checked%20my%20eligibility%20for%20${encodeURIComponent(country)}%20(Status:%20${encodeURIComponent(status)}).%20Please%20guide%20me%20further." target="_blank" rel="noopener noreferrer" class="btn-whatsapp-green px-5 py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md">
@@ -541,6 +675,11 @@ document.addEventListener('DOMContentLoaded', () => {
       `;
 
       openModal("MBBS Eligibility Assessment Result", resultHtml);
+      const bookBtn = modalBody?.querySelector('.js-eligibility-counselling-btn');
+      bookBtn?.addEventListener('click', () => {
+        closeModal();
+        openCounsellingModal(country, neet);
+      });
     });
   }
 
@@ -604,15 +743,21 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   calcSelectCountry?.addEventListener('change', updateCalculator);
 
-  // 9. FAQ Accordion Behavior (Section 12)
+  // 9. FAQ Accordion Behavior (Section 12) with ARIA accessibility
   const faqItems = document.querySelectorAll('.faq-item');
   faqItems.forEach(item => {
     const questionBtn = item.querySelector('.faq-question');
+    if (questionBtn) {
+      questionBtn.setAttribute('type', 'button');
+      questionBtn.setAttribute('aria-expanded', 'false');
+    }
     questionBtn?.addEventListener('click', () => {
       const isActive = item.classList.contains('active');
       faqItems.forEach(otherItem => {
         if (otherItem !== item) {
           otherItem.classList.remove('active');
+          const otherBtn = otherItem.querySelector('.faq-question');
+          if (otherBtn) otherBtn.setAttribute('aria-expanded', 'false');
           const answer = otherItem.querySelector('.faq-answer');
           if (answer) answer.style.maxHeight = null;
           const icon = otherItem.querySelector('.faq-icon');
@@ -622,12 +767,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (!isActive) {
         item.classList.add('active');
+        questionBtn.setAttribute('aria-expanded', 'true');
         const answer = item.querySelector('.faq-answer');
         if (answer) answer.style.maxHeight = answer.scrollHeight + 'px';
         const icon = item.querySelector('.faq-icon');
         if (icon) icon.classList.add('rotate-180');
       } else {
         item.classList.remove('active');
+        questionBtn.setAttribute('aria-expanded', 'false');
         const answer = item.querySelector('.faq-answer');
         if (answer) answer.style.maxHeight = null;
         const icon = item.querySelector('.faq-icon');
@@ -640,6 +787,8 @@ document.addEventListener('DOMContentLoaded', () => {
   if (faqItems.length > 0) {
     const firstItem = faqItems[0];
     firstItem.classList.add('active');
+    const firstBtn = firstItem.querySelector('.faq-question');
+    if (firstBtn) firstBtn.setAttribute('aria-expanded', 'true');
     const firstAnswer = firstItem.querySelector('.faq-answer');
     if (firstAnswer) firstAnswer.style.maxHeight = firstAnswer.scrollHeight + 'px';
     const firstIcon = firstItem.querySelector('.faq-icon');
@@ -652,45 +801,61 @@ document.addEventListener('DOMContentLoaded', () => {
   const whatsappCloseBox = document.getElementById('whatsappCloseBox');
 
   if (whatsappFloatingBtn && whatsappChatBox) {
+    whatsappFloatingBtn.setAttribute('aria-expanded', 'false');
     whatsappFloatingBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      const willOpen = whatsappChatBox.classList.contains('hidden');
       whatsappChatBox.classList.toggle('hidden');
+      whatsappFloatingBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
     });
     whatsappCloseBox?.addEventListener('click', (e) => {
       e.stopPropagation();
       whatsappChatBox.classList.add('hidden');
+      whatsappFloatingBtn.setAttribute('aria-expanded', 'false');
     });
     document.addEventListener('click', (e) => {
       if (!whatsappChatBox.contains(e.target) && !whatsappFloatingBtn.contains(e.target)) {
         whatsappChatBox.classList.add('hidden');
+        whatsappFloatingBtn.setAttribute('aria-expanded', 'false');
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !whatsappChatBox.classList.contains('hidden')) {
+        whatsappChatBox.classList.add('hidden');
+        whatsappFloatingBtn.setAttribute('aria-expanded', 'false');
       }
     });
   }
 
-  // 11. Destination Modal quick overview
+  // 11. Destination Modal quick overview (XSS-safe)
   document.querySelectorAll('.btn-explore-country').forEach(button => {
     button.addEventListener('click', (e) => {
       e.preventDefault();
-      const country = button.getAttribute('data-country') || 'MBBS Abroad';
+      const rawCountry = button.getAttribute('data-country') || 'MBBS Abroad';
+      const safeCountry = escapeHtml(rawCountry);
       const content = `
         <div class="space-y-4">
-          <p class="text-slate-600 text-sm">Explore top medical universities, NMC compliance, clinical hospital affiliations, and transparent fees for <strong>${country}</strong>.</p>
+          <p class="text-slate-600 text-sm">Explore top medical universities, NMC compliance, clinical hospital affiliations, and transparent fees for <strong>${safeCountry}</strong>.</p>
           <div class="bg-slate-50 p-4 rounded-xl border border-slate-200 text-xs space-y-1.5 text-slate-700">
-            <div><strong>Curriculum:</strong> 100% English Medium (NMC 2026 Compliant)</div>
-            <div><strong>Hostel & Mess:</strong> Indian mess available with North/South Indian food</div>
+            <div><strong>Curriculum:</strong> 100% English Medium (NMC Compliant)</div>
+            <div><strong>Hostel &amp; Mess:</strong> Indian mess available with North/South Indian food</div>
             <div><strong>Tuition Range:</strong> Official university fee schedule in INR</div>
           </div>
           <div class="flex gap-3 pt-2">
-            <button onclick="document.getElementById('genericModal').classList.add('hidden'); document.body.style.overflow='';" class="trigger-counselling-modal flex-1 bg-teal-800 hover:bg-teal-900 text-white font-bold py-2.5 rounded-xl transition text-center text-xs">
-              Apply for ${country}
+            <button type="button" data-apply-country="${safeCountry}" class="js-apply-country-btn flex-1 bg-teal-800 hover:bg-teal-900 text-white font-bold py-2.5 rounded-xl transition text-center text-xs">
+              Apply for ${safeCountry}
             </button>
-            <a href="https://wa.me/917760665912?text=Hello%20Global%20MBBS%20Abroad,%20I%20am%20interested%20in%20${encodeURIComponent(country)}." target="_blank" rel="noopener noreferrer" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2">
+            <a href="https://wa.me/917760665912?text=Hello%20Global%20MBBS%20Abroad,%20I%20am%20interested%20in%20${encodeURIComponent(rawCountry)}." target="_blank" rel="noopener noreferrer" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2">
               WhatsApp
             </a>
           </div>
         </div>
       `;
-      openModal(`MBBS in ${country} – Quick Guide`, content);
+      openModal(`MBBS in ${rawCountry} – Quick Guide`, content);
+      const applyBtn = modalBody?.querySelector('.js-apply-country-btn');
+      applyBtn?.addEventListener('click', () => {
+        openCounsellingModal(rawCountry);
+      });
     });
   });
 });
