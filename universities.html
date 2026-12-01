@@ -355,7 +355,7 @@
             <div class="relative h-48 sm:h-52 overflow-hidden bg-slate-100">
               <picture class="contents"><source srcset="assets/images/universities/bashkir_state_medical_university.webp" type="image/webp"><img src="assets/images/universities/bashkir_state_medical_university.jpg" 
                 alt="Bashkir State Medical University Campus Photograph"
-                class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 block" width="960" height="640" loading="lazy" decoding="async" /></picture>
+                class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 block" width="960" height="640" decoding="async" fetchpriority="high" /></picture>
               <div class="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent"></div>
               
               <!-- Badges: Country & Est Year -->
@@ -3914,9 +3914,9 @@
     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 10l7-7m0 0l7 7m-7-7v18"/></svg>
   </button>
 
-  <script src="js/main.js"></script>
+  <script src="js/main.js" defer></script>
 
   <!-- Interactive Search and Country Filter Script -->
-  <script src="js/universities.js"></script>
+  <script src="js/universities.js" defer></script>
 </body>
 </html>
