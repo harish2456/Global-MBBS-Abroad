@@ -1,5 +1,5 @@
 /* GLOBAL MBBS ABROAD - Custom Stylesheet with 3D & ScrollTrigger Enhancements */
-@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap');
+/* Unused Outfit & Plus Jakarta Sans @import removed (all pages load Inter & Montserrat via <link>) */
 
 :root {
   --color-primary-dark: #0a192f;

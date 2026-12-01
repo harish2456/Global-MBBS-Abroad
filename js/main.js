@@ -26,11 +26,17 @@ document.addEventListener('DOMContentLoaded', () => {
       activeTarget = '';
     }
 
+    function normalizeNavHref(href) {
+      if (!href) return '';
+      const clean = href.replace(/^\.?\//, '');
+      return clean === '' ? 'index.html' : clean;
+    }
+
     // Update Desktop Navigation items (only top-level links)
     const desktopNavLinks = document.querySelectorAll('header nav > a, header nav > div > a.nav-item-link');
     if (desktopNavLinks.length > 0) {
       desktopNavLinks.forEach(link => {
-        const href = link.getAttribute('href');
+        const href = normalizeNavHref(link.getAttribute('href'));
         const isAdmissionDropdown = link.parentElement && link.parentElement.classList.contains('group');
         const isActive = (href === activeTarget);
         
@@ -46,7 +52,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const desktopDropdownLinks = document.querySelectorAll('header nav .dropdown-menu a');
     if (desktopDropdownLinks.length > 0) {
       desktopDropdownLinks.forEach(link => {
-        const href = link.getAttribute('href');
+        const href = normalizeNavHref(link.getAttribute('href'));
         if (href === currentPath) {
           link.className = 'block px-4 py-2 text-xs font-semibold text-teal-800 bg-teal-50 font-bold';
         } else {
@@ -59,7 +65,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const mobileNavLinks = document.querySelectorAll('#mobileMenu a.mobile-nav-link');
     if (mobileNavLinks.length > 0) {
       mobileNavLinks.forEach(link => {
-        const href = link.getAttribute('href');
+        const href = normalizeNavHref(link.getAttribute('href'));
         const isActive = (href === activeTarget);
         if (isActive) {
           link.className = 'mobile-nav-link block py-2 text-teal-800 font-bold hover:text-teal-800 border-l-4 border-amber-500 pl-2';
